@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#1d2540">
-<title>Night Catcher</title>
+<title>Săn Gà</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Itim&display=swap" rel="stylesheet">
@@ -134,7 +134,7 @@ ol.list li.hl{background:var(--butter);color:var(--ink);border-radius:8px;border
 <div class="overlay" id="menu">
   <div class="wrap">
     <section>
-      <h1>Night <span>Catcher</span></h1>
+      <h1>Săn <span>Gà</span></h1>
       <p class="lead">Bắn các chú gà trên bầu trời đêm. Đừng bắn đùi gà rán.</p>
       <div class="label">Chế độ</div>
       <div class="modes" id="modes">
@@ -413,7 +413,7 @@ function spawn() {
   for (let t = 0; t < 30 && !free; t++) {
     px = rand(size, W - size);
     py = rand(84 + size, H - 20 - size);
-    free = S.targets.every(o => Math.hypot(o.x - px, o.y - py) > (o.size + size) * 0.5 + 10);
+    free = S.targets.every(o => Math.hypot(o.x - px, o.y - py) > (o.size + size) * 0.5 + 40);
   }
   if (!free) return;
   S.targets.push({
@@ -424,6 +424,10 @@ function spawn() {
     phase: rand(0, 7),
     life: rand(4.5, 7) - (S.mode === 'classic' ? Math.min(2, S.elapsed * 0.02) : 0),
     enter: 0,
+    // kiểu bay: lượn sóng, phóng nhanh, lượn vòng, nhảy vút
+    style: ['wave', 'dart', 'loop', 'hop'][Math.floor(Math.random() * 4)],
+    t: rand(0, 6), heading: Math.atan2(vy, vx), speed: rand(75, 115) * sp,
+    turn: Math.random() < 0.5 ? -1 : 1,
     face: vx > 0 ? -1 : 1,
     seed: rand(0, 5.5)
   });
@@ -701,36 +705,65 @@ function updateFx(dt) {
   if (S.pulse > 0) S.pulse = Math.max(0, S.pulse - dt * 6);
 }
 
-// Va chạm giữa các con: đẩy ra khỏi nhau và nảy lại như hai quả bóng
-function resolveCollisions() {
+// Vận tốc mong muốn theo từng kiểu bay
+function wanted(o, dt) {
+  o.t += dt;
+  let a = o.heading, v = o.speed;
+  if (o.style === 'wave') a += Math.sin(o.t * 3) * 0.9;
+  else if (o.style === 'loop') { o.heading += o.turn * 1.5 * dt; a = o.heading; }
+  else if (o.style === 'dart') {
+    const p = o.t % 1.7;
+    if (p < dt) o.heading += rand(-1.8, 1.8);
+    a = o.heading;
+    v *= p < 0.55 ? 0.2 : 1.9;
+  } else {
+    return { x: Math.cos(a) * v * 0.9, y: Math.sin(o.t * 4) * v * 1.3 };
+  }
+  return { x: Math.cos(a) * v, y: Math.sin(a) * v };
+}
+
+// Né nhau từ xa và né mép màn hình, đổi hướng từ từ
+function steer(o, dt) {
+  const w = wanted(o, dt);
+  let ax = 0, ay = 0;
+  for (const b of S.targets) {
+    if (b === o) continue;
+    // xét vị trí sắp tới sau 0,4 giây
+    const dx = (o.x + o.vx * 0.4) - (b.x + b.vx * 0.4), dy = (o.y + o.vy * 0.4) - (b.y + b.vy * 0.4);
+    const d = Math.hypot(dx, dy) || 1, safe = (o.size + b.size) * 0.5 + 45;
+    if (d < safe) { const f = (1 - d / safe) * 520; ax += dx / d * f; ay += dy / d * f; }
+  }
+  o.vx += ((w.x - o.vx) * 3 + ax) * dt;
+  o.vy += ((w.y - o.vy) * 3 + ay) * dt;
+  const h = o.size * 0.5, m = 45;
+  let bx = 0, by = 0;
+  if (o.x < h + m) bx = 1; else if (o.x > W - h - m) bx = -1;
+  if (o.y < 84 + h + m) by = 1; else if (o.y > H - 20 - h - m) by = -1;
+  if (bx) { o.vx += bx * 320 * dt; if (Math.cos(o.heading) * bx < 0) { o.heading = Math.PI - o.heading; o.turn *= -1; } }
+  if (by) { o.vy += by * 320 * dt; if (Math.sin(o.heading) * by < 0) { o.heading = -o.heading; o.turn *= -1; } }
+  const sp = Math.hypot(o.vx, o.vy), max = o.speed * 2;
+  if (sp > max) { o.vx *= max / sp; o.vy *= max / sp; }
+}
+
+// Chốt chặn cuối: nếu vẫn sát quá thì tách nhẹ ra, không dội bật
+function separate() {
   const T = S.targets;
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 3; pass++) {
     for (let i = 0; i < T.length; i++) {
       for (let j = i + 1; j < T.length; j++) {
         const a = T[i], b = T[j];
-        let dx = a.x - b.x, dy = a.y - b.y;
-        let d = Math.hypot(dx, dy);
-        const min = (a.size + b.size) * 0.5 * 0.92;
-        if (d >= min) continue;
-        if (d < 0.001) { dx = rand(-1, 1); dy = rand(-1, 1); d = Math.hypot(dx, dy) || 1; }
-        const nx = dx / d, ny = dy / d;
-        const push = (min - d) / 2;
-        a.x += nx * push; a.y += ny * push;
-        b.x -= nx * push; b.y -= ny * push;
-        const rv = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
-        if (rv < 0) {
-          a.vx -= rv * nx; a.vy -= rv * ny;
-          b.vx += rv * nx; b.vy += rv * ny;
-        }
+        const dx = a.x - b.x, dy = a.y - b.y, d = Math.hypot(dx, dy) || 1;
+        const push = ((a.size + b.size) * 0.52 - d) / 2;
+        if (push <= 0) continue;
+        a.x += dx / d * push; a.y += dy / d * push;
+        b.x -= dx / d * push; b.y -= dy / d * push;
       }
     }
-  }
-  // giữ trong khung sau khi bị đẩy
-  const top = 84, bottom = 20;
-  for (const o of T) {
-    const h = o.size * 0.5;
-    o.x = clamp(o.x, h, W - h);
-    o.y = clamp(o.y, top + h, H - bottom - h);
+    for (const o of T) {
+      const h = o.size * 0.5;
+      o.x = clamp(o.x, h, W - h);
+      o.y = clamp(o.y, 84 + h, H - 20 - h);
+    }
   }
 }
 
@@ -765,7 +798,7 @@ function update(dt) {
   if (S.freeze > 0) S.freeze = Math.max(0, S.freeze - dt);
 
   S.spawnClock += dt;
-  const maxT = layout === 'land' ? 12 : 9;
+  const maxT = layout === 'land' ? 10 : 7;
   if (S.spawnClock >= S.spawnInterval) {
     S.spawnClock = 0;
     if (S.targets.length < maxT) spawn();
@@ -777,15 +810,12 @@ function update(dt) {
     const o = S.targets[i];
     o.enter = Math.min(1, o.enter + dt * 5);
     o.phase += dt * 2 * timeScale;
+    steer(o, dt * timeScale);
     o.x += o.vx * dt * timeScale;
     o.y += o.vy * dt * timeScale;
-    const want = o.vx > 0 ? -1 : 1;
-    o.face = clamp(o.face + Math.sign(want - o.face) * dt * 9 * timeScale, -1, 1);
-    const h = o.size * 0.5;
-    if (o.x < h) { o.x = h; o.vx = Math.abs(o.vx); }
-    if (o.x > W - h) { o.x = W - h; o.vx = -Math.abs(o.vx); }
-    if (o.y < top + h) { o.y = top + h; o.vy = Math.abs(o.vy); }
-    if (o.y > H - bottom - h) { o.y = H - bottom - h; o.vy = -Math.abs(o.vy); }
+    // chỉ quay mặt khi đã bay ngang đủ rõ, tránh lật qua lật lại
+    if (Math.abs(o.vx) > 30) o.dir = o.vx > 0 ? -1 : 1;
+    o.face = clamp(o.face + Math.sign((o.dir || o.face) - o.face) * dt * 9 * timeScale, -1, 1);
 
     o.life -= dt;
     if (o.life <= 0) {
@@ -800,7 +830,7 @@ function update(dt) {
       }
     }
   }
-  resolveCollisions();
+  separate();
 }
 
 /* ========== Vẽ ========== */
